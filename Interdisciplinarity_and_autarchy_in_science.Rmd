@@ -1,0 +1,770 @@
+---
+title: "Interdisciplinarity and autarchy in science"
+subtitle: "Citation flows among disciplines: self-citation, normalised flows as a signed network, and Rao quadratic entropy"
+author: "Network Science Assessment"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    highlight: tango
+    code_folding: show
+    self_contained: true
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE, message = FALSE, warning = FALSE,
+  fig.align = "center", fig.width = 10, fig.height = 7, dpi = 110
+)
+```
+
+# Data
+
+The data is a matrix of citation flows among academic disciplines, from
+*Quantifying the higher-order influence of scientific publications*
+(Scientometrics, 2020). Entry $F_{ij}$ is the number of citations **from**
+papers in discipline $i$ **to** papers in discipline $j$. In other words, row
+$i$ holds the references that $i$ makes, and column $j$ holds the citations
+that $j$ receives.
+
+```{r libraries}
+library(igraph)
+library(knitr)
+library(ggraph)   # signed-network plots in the style of the signed-networks lesson
+```
+
+```{r read-data}
+# discipline names
+disc  <- trimws(scan("disciplines.txt", what = character(0), sep = "\n", quiet = TRUE))
+ndisc <- length(disc)
+
+# size of disciplines (number of papers)
+size_disc <- scan("size.txt", what = numeric(0), sep = "\n", quiet = TRUE)
+names(size_disc) <- disc
+
+# flow matrix: entry (i, j) = citations from i to j.
+# flows.txt has ONE ROW PER LINE, so the matrix must be filled by row.
+# matrix() fills by column by default, which would silently transpose F
+# and swap "citing" and "cited".
+F <- matrix(scan("flows.txt", what = numeric(0), sep = ",", quiet = TRUE),
+            nrow = ndisc, ncol = ndisc, byrow = TRUE,
+            dimnames = list(citing = disc, cited = disc))
+
+stopifnot(length(size_disc) == ndisc, all(F >= 0))
+cat(ndisc, "disciplines,", format(sum(F), big.mark = ","), "citations in total\n")
+```
+
+The basic quantities used throughout the report:
+
+```{r basic-flows}
+self_flow   <- diag(F)                  # citations a discipline makes to itself
+total_out   <- rowSums(F)               # all references made by i (incl. self)
+total_in    <- colSums(F)               # all citations received by j (incl. self)
+out_flow    <- total_out - self_flow    # references i makes to OTHER disciplines
+in_flow     <- total_in  - self_flow    # citations j gets from OTHER disciplines
+n_total     <- sum(F)
+```
+
+---
+
+# 1. Most self-citing and most cited disciplines
+
+## Self-citation (autarchy)
+
+The absolute number of self-citations mostly tracks the size of a discipline.
+The more telling measure is the **self-citation rate**:
+
+$$
+\text{self rate}_i = \frac{F_{ii}}{\sum_j F_{ij}},
+$$
+
+which is the share of a discipline's references that point back to the
+discipline itself. A high rate means an **autarchic** field that relies mainly
+on its own literature.
+
+```{r self-citation}
+self_tab <- data.frame(
+  Discipline       = disc,
+  Papers           = round(size_disc),
+  Self_Citations   = round(self_flow),
+  References_Made  = round(total_out),
+  Self_Rate        = self_flow / total_out
+)
+
+kable(head(self_tab[order(-self_tab$Self_Rate), ], 10), row.names = FALSE,
+      digits = 3, format.args = list(big.mark = ","),
+      caption = "Most self-citing disciplines (by share of references to themselves)")
+
+kable(head(self_tab[order(-self_tab$Self_Citations), ], 10), row.names = FALSE,
+      digits = 3, format.args = list(big.mark = ","),
+      caption = "Most self-citing disciplines (absolute number of self-citations)")
+```
+
+```{r self-plot, fig.height = 8}
+o <- order(self_tab$Self_Rate)
+par(mar = c(4.5, 16, 3, 2))
+barplot(self_tab$Self_Rate[o], names.arg = disc[o], horiz = TRUE, las = 1,
+        col = "#377EB8", border = NA, cex.names = 0.75, xlim = c(0, 1),
+        main = "Self-citation rate by discipline",
+        xlab = "Share of references that point to the discipline itself")
+abline(v = sum(self_flow) / n_total, lty = 2, col = "grey40")
+```
+
+The dashed line is the overall self-citation rate across all of science
+(`r round(sum(self_flow) / n_total, 3)`). The most autarchic discipline is
+**`r disc[which.max(self_tab$Self_Rate)]`**
+(`r round(100 * max(self_tab$Self_Rate))`% of its references are to itself).
+The least autarchic is **`r disc[which.min(self_tab$Self_Rate)]`**
+(`r round(100 * min(self_tab$Self_Rate))`%).
+
+## Most cited disciplines
+
+"Most cited" is measured by citations received **from other disciplines**,
+which excludes self-citations, so the measure reflects influence across
+science. It is reported both in absolute terms and **per paper**, because large
+disciplines are cited more simply by being large.
+
+```{r most-cited}
+cited_tab <- data.frame(
+  Discipline            = disc,
+  Papers                = round(size_disc),
+  Cited_By_Others       = round(in_flow),
+  Cited_Total           = round(total_in),
+  Per_Paper_By_Others   = in_flow / size_disc,
+  Share_Of_Cross_Flow   = in_flow / sum(in_flow)
+)
+
+kable(head(cited_tab[order(-cited_tab$Cited_By_Others), ], 10), row.names = FALSE,
+      digits = 3, format.args = list(big.mark = ","),
+      caption = "Most cited disciplines (citations received from other disciplines)")
+
+kable(head(cited_tab[order(-cited_tab$Per_Paper_By_Others), ], 10), row.names = FALSE,
+      digits = 3, format.args = list(big.mark = ","),
+      caption = "Most cited disciplines per paper (citations from other disciplines / papers)")
+```
+
+```{r cited-plot, fig.height = 8}
+o <- order(cited_tab$Cited_By_Others)
+par(mar = c(4.5, 16, 3, 2))
+barplot(cited_tab$Cited_By_Others[o] / 1e6, names.arg = disc[o], horiz = TRUE,
+        las = 1, col = "#E41A1C", border = NA, cex.names = 0.75,
+        main = "Citations received from other disciplines",
+        xlab = "Citations (millions)")
+```
+
+The discipline receiving the most citations from the rest of science is
+**`r disc[which.max(cited_tab$Cited_By_Others)]`**. Per paper, the most
+influential across disciplines is
+**`r disc[which.max(cited_tab$Per_Paper_By_Others)]`**.
+
+### Exporters and importers
+
+Comparing what a discipline receives from others with what it gives to
+others shows whether it mainly **exports** knowledge or **imports** it:
+
+```{r balance}
+balance <- data.frame(
+  Discipline   = disc,
+  Gives_Out    = round(out_flow),
+  Receives_In  = round(in_flow),
+  Ratio_In_Out = in_flow / out_flow
+)
+balance <- balance[order(-balance$Ratio_In_Out), ]
+kable(rbind(head(balance, 5), tail(balance, 5)), row.names = FALSE, digits = 2,
+      format.args = list(big.mark = ","),
+      caption = "Top 5 net knowledge exporters (ratio > 1) and top 5 net importers (ratio < 1)")
+```
+
+---
+
+# 2. Normalised flows: observed versus expected
+
+Raw flows are dominated by the largest disciplines. To see which links are
+**stronger or weaker than chance**, each observed flow is compared with the
+flow expected if references were spread across disciplines in proportion to
+how much each discipline is cited overall:
+
+$$
+E_{ij} = \frac{out_i \cdot in_j}{n},
+$$
+
+where $out_i = \sum_j F_{ij}$ is the outflow of $i$, $in_j = \sum_i F_{ij}$ is
+the inflow of $j$, and $n = \sum_{ij} F_{ij}$ is the total flow. (These row and
+column totals include self-citations, so that $E$ has the same totals as
+$F$.)
+
+Two tests compare $F$ with $E$:
+
+* **X-test** (Pearson residuals): $X_{ij} = \dfrac{F_{ij} - E_{ij}}{\sqrt{E_{ij}}}$.
+  Values above 0 mean more citations than expected and values below 0 mean
+  fewer. $\sum X_{ij}^2$ is the chi-squared statistic.
+* **G-test** (log-likelihood terms): $G_{ij} = F_{ij} \log \dfrac{F_{ij}}{E_{ij}}$,
+  with $G_{ij} = 0$ when $F_{ij} = 0$. $2\sum G_{ij}$ is the G statistic.
+
+```{r expected}
+E <- outer(total_out, total_in) / n_total
+dimnames(E) <- dimnames(F)
+
+X <- (F - E) / sqrt(E)
+
+G <- ifelse(F > 0, F * log(F / E), 0)
+dimnames(G) <- dimnames(F)
+
+stopifnot(all.equal(rowSums(E), total_out), all.equal(colSums(E), total_in))
+
+data.frame(
+  Statistic = c("Chi-squared (sum of X^2)", "G statistic (2 * sum of G)",
+                "Degrees of freedom", "Share of cells above expectation"),
+  Value     = c(format(sum(X^2), big.mark = ",", digits = 6),
+                format(2 * sum(G), big.mark = ",", digits = 6),
+                (ndisc - 1)^2,
+                round(mean(F > E), 3))
+) |> kable(caption = "Overall test: are citation flows independent of discipline?")
+```
+
+Both statistics are enormous compared with their degrees of freedom, so
+citations are far from random across disciplines: science is strongly
+structured by field.
+
+## The diagonal: self-citation beyond chance
+
+```{r diag-x}
+diag_tab <- data.frame(Discipline = disc,
+                       Observed_Self = round(self_flow),
+                       Expected_Self = round(diag(E)),
+                       Obs_over_Exp  = self_flow / diag(E),
+                       X_Self        = diag(X))
+kable(head(diag_tab[order(-diag_tab$Obs_over_Exp), ], 10), row.names = FALSE,
+      digits = 2, format.args = list(big.mark = ","),
+      caption = "Self-citation relative to chance (highest observed/expected first)")
+```
+
+The ratio of observed to expected self-citation is another way to measure
+autarchy that allows for size: a small field that cites itself heavily
+stands out here even if its raw self-citation count is modest.
+
+## Strongest links between different disciplines
+
+```{r top-links}
+off <- which(row(X) != col(X), arr.ind = TRUE)
+links <- data.frame(
+  From          = disc[off[, 1]],
+  To            = disc[off[, 2]],
+  Observed      = round(F[off]),
+  Expected      = round(E[off]),
+  X             = X[off],
+  G             = G[off]
+)
+
+kable(head(links[order(-links$X), ], 15), row.names = FALSE, digits = 1,
+      format.args = list(big.mark = ","),
+      caption = "Cross-discipline flows most above expectation (X-test)")
+
+kable(head(links[order(links$X), ], 10), row.names = FALSE, digits = 1,
+      format.args = list(big.mark = ","),
+      caption = "Cross-discipline flows most below expectation (X-test)")
+```
+
+## Heatmap of the normalised flows
+
+The heatmap shows the X residuals with disciplines reordered by
+hierarchical clustering, so related fields sit next to each other. The colour
+scale uses a signed square root so that moderate values stay visible next to
+the very large values on the diagonal.
+
+```{r heatmap, fig.width = 12, fig.height = 12}
+Xs <- sign(X) * sqrt(abs(X))
+lim <- max(abs(Xs))
+pal <- colorRampPalette(c("#2166AC", "#F7F7F7", "#B2182B"))(101)
+heatmap(Xs, Rowv = NULL, Colv = "Rowv", symm = FALSE, scale = "none",
+        col = pal, breaks = seq(-lim, lim, length.out = 102),
+        margins = c(22, 22), cexRow = 0.7, cexCol = 0.7,
+        main = "Observed vs expected citation flow (signed sqrt of X)")
+```
+
+Rows are citing disciplines and columns are cited disciplines. Red cells
+are flows above chance and blue cells are flows below chance.
+The red blocks along the diagonal are groups of disciplines that cite each
+other more than expected: the broad areas of science.
+
+---
+
+# 3. The normalised flow network as a signed network
+
+The X-test residuals have a **sign**. A positive $X_{ij}$ means $i$ cites $j$
+**more** than expected (an affinity), and a negative one means **less** than
+expected (an avoidance). The normalised flow network is therefore a
+**signed network**, and the tools of the signed-networks lesson apply
+directly: an affinity acts as a *friendship* and an avoidance as an
+*enmity*.
+
+Two steps prepare the network:
+
+* **Symmetrising.** The lesson's balance theory is for undirected networks,
+  so the two directions are combined: $\tilde X_{ij} = (X_{ij} + X_{ji})/2$,
+  the average over- or under-citation between $i$ and $j$.
+* **Thresholding.** Every pair of disciplines has some residual, so keeping
+  every pair would give a complete graph. The **strongest quarter of the
+  positive pairs** and the **strongest quarter of the negative pairs** are
+  kept, so both kinds of relation are represented and neither crowds out
+  the other just because its residuals happen to be larger. Self-loops are
+  dropped, because self-citation is covered in Challenge 1.
+
+```{r signed-network}
+Xsym <- (X + t(X)) / 2
+diag(Xsym) <- 0
+
+up <- Xsym[upper.tri(Xsym)]
+thr_pos <- quantile(up[up > 0], 0.75)
+thr_neg <- quantile(up[up < 0], 0.25)
+A_signed <- (Xsym >= thr_pos) - (Xsym <= thr_neg)
+diag(A_signed) <- 0
+
+gs <- graph_from_adjacency_matrix(A_signed, mode = "undirected", weighted = "sign")
+E(gs)$sign_label <- ifelse(E(gs)$sign > 0, "+", "-")
+E(gs)$strength   <- abs(Xsym[ends(gs, E(gs), names = FALSE)])
+
+cat("Kept: X >=", round(thr_pos, 1), "or X <=", round(thr_neg, 1), "|",
+    sum(E(gs)$sign > 0), "positive and", sum(E(gs)$sign < 0), "negative edges\n")
+```
+
+## Signed-network functions from the lesson
+
+The lesson uses the `signnet` package. The functions below implement the
+same formulas from the lesson directly, so the report runs without it. If
+`signnet` is installed, a later chunk cross-checks the results against it
+automatically.
+
+```{r signed-functions}
+# Triangle index: share of balanced triangles (lesson formula)
+#   T = (tr(A^3) + tr(|A|^3)) / (2 tr(|A|^3))
+triangle_index <- function(A) {
+  B <- abs(A)
+  t_signed   <- sum(diag(A %*% A %*% A))
+  t_unsigned <- sum(diag(B %*% B %*% B))
+  (t_signed + t_unsigned) / (2 * t_unsigned)
+}
+
+# Walk index (Estrada): K = sum(exp(eigen(A))) / sum(exp(eigen(|A|)))
+# computed with log-sum-exp so that large eigenvalues do not overflow
+walk_index <- function(A) {
+  lse <- function(x) max(x) + log(sum(exp(x - max(x))))
+  l <- eigen(A,      symmetric = TRUE, only.values = TRUE)$values
+  m <- eigen(abs(A), symmetric = TRUE, only.values = TRUE)$values
+  exp(lse(l) - lse(m))
+}
+
+# Signed blockmodel: k groups minimising
+#   (negative edges inside groups) + (positive edges between groups).
+# With k = 2 the minimum is the frustration number (edges to delete for balance).
+# The search is NP-hard, so this uses greedy local moves with many random restarts;
+# like signnet, it returns an upper bound on the violations.
+signed_blockmodel_ls <- function(A, k, restarts = 200, seed = 1) {
+  set.seed(seed)
+  n <- nrow(A); P <- A > 0; N <- A < 0
+  best <- NULL; best_cost <- Inf
+  for (r in seq_len(restarts)) {
+    cl <- sample(k, n, replace = TRUE)
+    repeat {
+      moved <- FALSE
+      for (i in sample(n)) {
+        others <- seq_len(n) != i
+        neg_in  <- sapply(1:k, function(h) sum(N[i, others & cl == h]))
+        pos_out <- sapply(1:k, function(h) sum(P[i, others & cl != h]))
+        cost_i  <- neg_in + pos_out
+        h_new   <- which.min(cost_i)
+        if (cost_i[h_new] < cost_i[cl[i]]) { cl[i] <- h_new; moved <- TRUE }
+      }
+      if (!moved) break
+    }
+    same <- outer(cl, cl, "==")
+    cost <- (sum(N & same) + sum(P & !same)) / 2
+    if (cost < best_cost) { best_cost <- cost; best <- cl }
+  }
+  list(membership = match(best, unique(best)), violations = best_cost)
+}
+
+# Signed eigenvector centrality: dominant eigenvector of the signed matrix.
+# As the lesson warns, Perron-Frobenius no longer holds, so the measure only
+# makes sense when the dominant eigenvalue (in absolute value) is unique.
+eigen_centrality_signed_m <- function(A, tol = 1e-8) {
+  e   <- eigen(A, symmetric = TRUE)
+  top <- order(abs(e$values), decreasing = TRUE)
+  if (abs(abs(e$values[top[1]]) - abs(e$values[top[2]])) < tol)
+    stop("no unique dominant eigenvalue: signed eigenvector centrality is not defined")
+  v <- e$vectors[, top[1]]
+  v <- v / max(abs(v))
+  # the sign of an eigenvector is arbitrary: orient it to agree with net signed degree
+  if (cor(v, rowSums(A)) < 0) v <- -v
+  v
+}
+```
+
+## Visualisation
+
+The plot follows the lesson's style: green solid lines are affinities (+)
+and red dashed lines are avoidances (−). Node positions treat each affinity as a
+**short** spring and each avoidance as a **long** one (a Kamada–Kawai
+layout), so disciplines that cite each other more than expected sit
+together and the red edges run *between* areas. Node size is
+proportional to the square root of the number of papers.
+
+```{r signed-plot, fig.width = 12, fig.height = 10}
+# affinities = short springs (length 1), avoidances = long springs (length 3)
+set.seed(7)
+spring <- ifelse(E(gs)$sign > 0, 1, 3)
+lay <- if (is_connected(gs)) layout_with_kk(gs, weights = spring) else
+         layout_with_fr(gs, weights = ifelse(E(gs)$sign > 0, 1, 0.05))
+
+V(gs)$papers <- size_disc
+
+ggraph(gs, layout = "manual", x = lay[, 1], y = lay[, 2]) +
+  geom_edge_link(aes(color = sign_label, linetype = sign_label,
+                     width = strength), alpha = 0.5) +
+  geom_node_point(aes(size = papers), colour = "grey25") +
+  geom_node_text(aes(label = name), size = 3, repel = TRUE, max.overlaps = 30) +
+  scale_edge_color_manual(values = c("+" = "green4", "-" = "red")) +
+  scale_edge_linetype_manual(values = c("+" = "solid", "-" = "dashed")) +
+  scale_edge_width(range = c(0.3, 2.5), guide = "none") +
+  scale_size_area(max_size = 9, guide = "none") +
+  labs(title = "Normalised citation flow network (X-test)",
+       subtitle = "Green: citation exchange above expectation. Red: below expectation. Strongest 25% of pairs",
+       edge_color = "Sign", edge_linetype = "Sign") +
+  theme_graph()
+```
+
+## Structural balance
+
+The lesson gives three indices of how balanced a signed network is. A
+balanced network splits into two blocs, with affinities inside each bloc and
+avoidances between them:
+
+* the **triangle index**: the share of balanced triangles;
+* the **walk index** (Estrada): positive versus all closed walks of every
+  length, with short cycles weighted most;
+* the **frustration index** $1 - e/m$, where $e$ is the minimum number of
+  edges to delete to make the network balanced. Computing $e$ exactly is
+  NP-hard, so a lower bound is reported.
+
+```{r structural-balance}
+m_edges <- sum(A_signed != 0) / 2
+frus    <- signed_blockmodel_ls(A_signed, k = 2)
+
+balance_tab <- data.frame(
+  Index = c("Triangle index", "Walk index", "Frustration index (lower bound)"),
+  Value = c(triangle_index(A_signed), walk_index(A_signed),
+            1 - frus$violations / m_edges)
+)
+kable(balance_tab, digits = 3, caption = "Structural balance of the normalised flow network")
+```
+
+```{r signnet-check, eval = requireNamespace("signnet", quietly = TRUE)}
+# Runs only if the signnet package is installed: cross-check with the lesson's package
+sapply(c("triangles", "walk"), function(m) signnet::balance_score(gs, method = m))
+```
+
+If all three indices are close to 1, science is close to a **two-bloc
+structure**: two camps that cite inside themselves and avoid each other.
+`r if (balance_tab$Value[1] < 0.6) "Here the triangle index is low. The signed-networks lesson explains why: the Balance Theorem describes exactly two blocs, while science has several areas. Three disciplines from three different areas avoid one another pairwise, forming an avoid-avoid-avoid triangle, which strict balance counts as unbalanced. The blockmodel below tests whether more than two blocs fit better." else "Most triangles are balanced, so a two-camp picture is a reasonable first approximation."`
+The walk index is lower than the triangle index because it also counts
+longer cycles, which a multi-area structure breaks more often.
+
+The 2-group partition that achieves the frustration bound shows what the two
+camps would be:
+
+```{r two-blocs}
+blocs <- split(disc, frus$membership)
+kable(data.frame(Bloc = names(blocs),
+                 Disciplines = sapply(blocs, paste, collapse = ", ")),
+      row.names = FALSE,
+      caption = sprintf("Best two-bloc split (%d of %d edges violate it)",
+                        frus$violations, m_edges))
+```
+
+## Signed blockmodeling: more than two blocs
+
+Science has more than two areas, so the lesson's **blockmodeling**
+generalises the two-bloc split to $k$ blocs. It looks for groups with
+affinities inside and avoidances between. The number of blocs is the
+**smallest $k$ that makes at least 95% of the signed edges consistent**
+(affinities inside blocs, avoidances between). This is the fewest blocs that
+explain almost all of the structure. If no $k$ up to 8 reaches 95%, the
+elbow of the violations curve is used instead.
+
+```{r blockmodel}
+k_grid <- 1:8
+bm <- lapply(k_grid, function(k) signed_blockmodel_ls(A_signed, k = k))
+viol <- sapply(bm, `[[`, "violations")
+
+share_ok <- 1 - viol / m_edges
+if (any(share_ok >= 0.95)) {
+  k_best <- k_grid[which(share_ok >= 0.95)[1]]
+} else {
+  # elbow: k where the improvement gained by reaching k most exceeds the
+  # improvement from going on to k + 1
+  drop   <- -diff(viol)
+  elbow  <- drop[-length(drop)] - drop[-1]
+  k_best <- k_grid[which.max(elbow) + 1]
+}
+
+kable(data.frame(k = k_grid, Violations = viol,
+                 Share_Consistent = round(1 - viol / m_edges, 3),
+               Chosen = ifelse(k_grid == k_best, "<-", "")),
+      caption = "Signed blockmodel: violations by number of blocs")
+
+block <- bm[[which(k_grid == k_best)]]$membership
+# disciplines with no kept edge carry no signed information: leave them unassigned
+no_edges <- rowSums(A_signed != 0) == 0
+bloc_label <- ifelse(no_edges, "unassigned", as.character(block))
+V(gs)$block <- block
+groups <- split(disc, bloc_label)
+kable(data.frame(Bloc = names(groups),
+                 Disciplines = sapply(groups, paste, collapse = ", ")),
+      row.names = FALSE,
+      caption = sprintf("Signed blockmodel with k = %d blocs", k_best))
+```
+
+```{r blockmodel-plot, fig.width = 12, fig.height = 10}
+pal_groups <- c("#E41A1C", "#377EB8", "#4DAF4A", "#984EA3", "#FF7F00",
+                "#A65628", "#F781BF")
+V(gs)$bloc <- factor(bloc_label)
+ggraph(gs, layout = "manual", x = lay[, 1], y = lay[, 2]) +
+  geom_edge_link(aes(color = sign_label, linetype = sign_label), alpha = 0.35) +
+  geom_node_point(aes(fill = bloc, size = papers), shape = 21, colour = "white") +
+  geom_node_text(aes(label = name), size = 3, repel = TRUE, max.overlaps = 30) +
+  scale_edge_color_manual(values = c("+" = "green4", "-" = "red")) +
+  scale_edge_linetype_manual(values = c("+" = "solid", "-" = "dashed")) +
+  scale_fill_manual(values = c(setNames(pal_groups[1:k_best], 1:k_best),
+                               unassigned = "grey70")) +
+  scale_size_area(max_size = 9, guide = "none") +
+  labs(title = sprintf("Signed blockmodel: %d blocs of disciplines", k_best),
+       edge_color = "Sign", edge_linetype = "Sign", fill = "Bloc") +
+  theme_graph()
+```
+
+**A caution when reading the blocs.** The X-test measures *evidence*
+against independence, and that evidence grows with the volume of citations
+involved. The strongest avoidances are therefore between the **largest**
+fields. For example, Clinical Medicine cites Physics and Materials Science
+`r format(round(F["CLINICAL MEDICINE", "PHYSICS AND MATERIALS SCIENCE"]), big.mark = ",")`
+times, where independence would predict
+`r format(round(E["CLINICAL MEDICINE", "PHYSICS AND MATERIALS SCIENCE"]), big.mark = ",")`.
+The blocs mainly show how the big areas of science (the medical and life
+sciences, the physical sciences, and the earth and environmental sciences)
+keep apart from one another. Mid-sized and small fields have weaker
+residuals in both directions, so they tend to end up together in one
+broad bloc.
+
+## Signed centrality
+
+The lesson's four versions of **signed degree**: the number of
+**affinities** (disciplines exchanged with more than expected), the number of
+**avoidances**, their difference, and the share of affinities.
+
+```{r signed-degree}
+sdeg <- data.frame(
+  Discipline = disc,
+  Affinities = rowSums(A_signed > 0),
+  Avoidances = rowSums(A_signed < 0),
+  Net        = rowSums(A_signed),
+  Ratio      = rowSums(A_signed > 0) / pmax(rowSums(A_signed != 0), 1)
+)
+
+ev <- tryCatch(eigen_centrality_signed_m(A_signed), error = function(e) {
+  message(conditionMessage(e)); rep(NA, ndisc)
+})
+sdeg$Signed_Eigenvector <- round(ev, 3)
+
+kable(sdeg[order(-sdeg$Net), ], row.names = FALSE, digits = 2,
+      caption = "Signed degree and signed eigenvector centrality (sorted by net degree)")
+```
+
+```{r eigen-note, echo = FALSE, results = "asis"}
+if (all(is.na(ev))) {
+  cat("The signed adjacency matrix has no unique dominant eigenvalue, so, as the lesson warns, signed eigenvector centrality is not defined here.\n")
+} else {
+  cat(sprintf("Signed eigenvector centrality rewards affinities with well-integrated disciplines and avoidances of isolated ones. Its correlation with net signed degree is %.2f.\n",
+              cor(sdeg$Net, ev)))
+}
+```
+
+A discipline with **many affinities and few avoidances** sits comfortably
+between areas and exchanges with many fields more than expected. One with
+**many avoidances** keeps its distance from much of science. As noted
+above, the X-test magnifies this for large fields, so a strongly negative
+net degree for a very large discipline reflects both its size and its
+separateness.
+
+---
+
+# 4. Interdisciplinarity with Rao quadratic entropy
+
+The similarity lesson defines the **heterogeneity** of a node from the
+distribution of its weights, $p_{ij} = a_{ij} / \sum_k a_{ik}$. Applied to
+the flow matrix, $p_i$ is the share of discipline $i$'s references that go
+to each discipline. The lesson's three measures are:
+
+* **Shannon entropy** $H(p) = -\sum_j p_j \log p_j$;
+* **Simpson diversity** $S(p) = 1 - \sum_j p_j^2$;
+* **Rao quadratic entropy** $R(p) = \sum_{j,k} p_j\, p_k\, d_{jk}$.
+
+Shannon and Simpson only measure how **evenly** citations are spread. Rao
+also accounts for how **different** the cited disciplines are, through the
+distance $d_{jk}$. A discipline is interdisciplinary in Rao's sense when it
+spreads its citations evenly over **dissimilar** disciplines.
+
+The distance comes from the lesson's **cosine similarity**:
+$d_{jk} = 1 - \cos(j, k)$. For references, $j$ and $k$ are cited
+disciplines, so they are compared by **who cites them** (columns of $F$).
+For citations received, the citing disciplines are compared by **what they
+cite** (rows of $F$).
+
+Self-citations are kept in $p$. Since $d_{jj} = 0$, self-citation adds no
+diversity, so an autarchic discipline automatically scores low.
+
+```{r lesson-functions}
+# similarity() from the lesson, applied to a weighted matrix instead of a graph
+similarity_m = function(A, type = "cosine", mode = "col") {
+  if (mode == "row") {A = t(A)}
+  if (type == "cosine") {
+    euclidean = function(x) {sqrt(x %*% x)}
+    d = apply(A, 2, euclidean)
+    D = diag(1/d)
+    S = D %*% t(A) %*% A %*% D
+  }
+  if (type == "pearson") {
+    S = cor(A)
+  }
+  return(S)
+}
+
+# heterogeneity functions from the lesson
+shannon = function(p) {
+  x = p * log2(p)
+  x = replace(x, is.nan(x), 0)
+  return(-sum(x))
+}
+
+simpson = function(p) {
+  x = 1 - sum(p * p)
+  return(x)
+}
+
+rao = function(p, D) {
+  x = diag(p) %*% D %*% diag(p)
+  return(sum(c(x)))
+}
+
+# the lesson's heterogeneity(), applied to the flow matrix A instead of a graph
+heterogeneity_m = function(A, D, mode = "col") {
+  if (mode == "col") {
+    A = A %*% diag(1/colSums(A))
+    dim = 2
+  } else {
+    A = diag(1/rowSums(A)) %*% A
+    dim = 1
+  }
+  return(list(shannon = apply(A, dim, shannon),
+              simpson = apply(A, dim, simpson),
+              rao = apply(A, dim, rao, D)))
+}
+```
+
+```{r rao}
+# distance between cited disciplines: 1 - cosine of their columns (who cites them)
+D_cited  <- 1 - similarity_m(F, "cosine", mode = "col")
+# distance between citing disciplines: 1 - cosine of their rows (what they cite)
+D_citing <- 1 - similarity_m(F, "cosine", mode = "row")
+diag(D_cited) <- 0; diag(D_citing) <- 0
+dimnames(D_cited) <- dimnames(D_citing) <- list(disc, disc)
+
+het_ref <- heterogeneity_m(F, D_cited,  mode = "row")   # references made (integration)
+het_cit <- heterogeneity_m(F, D_citing, mode = "col")   # citations received (diffusion)
+
+rao_tab <- data.frame(
+  Discipline     = disc,
+  Shannon        = het_ref$shannon,
+  Simpson        = het_ref$simpson,
+  Rao_References = het_ref$rao,
+  Rao_Citations  = het_cit$rao,
+  Self_Rate      = self_flow / total_out
+)
+rao_tab$Rank_Rao     <- rank(-rao_tab$Rao_References)
+rao_tab$Rank_Shannon <- rank(-rao_tab$Shannon)
+
+kable(rao_tab[order(-rao_tab$Rao_References), ], row.names = FALSE, digits = 3,
+      caption = "Interdisciplinarity of references (sorted by Rao quadratic entropy)")
+```
+
+The main measure is **`Rao_References`**: how diverse the knowledge is that
+a discipline *draws on*. This is the usual definition of interdisciplinary
+**integration**. `Rao_Citations` measures the other direction: how diverse
+the fields that *cite* the discipline are (**diffusion**). Comparing
+`Rank_Rao` with `Rank_Shannon` shows what the distance term adds. A
+discipline that ranks much higher on Rao than on Shannon spreads its
+references over fewer fields, but over fields that are **far apart**.
+
+```{r rao-plot, fig.height = 8}
+o <- order(rao_tab$Rao_References)
+par(mar = c(4.5, 16, 3, 2))
+barplot(t(as.matrix(rao_tab[o, c("Rao_References", "Rao_Citations")])),
+        beside = TRUE, horiz = TRUE, names.arg = disc[o], las = 1,
+        col = c("#4DAF4A", "#984EA3"), border = NA, cex.names = 0.75,
+        main = "Rao quadratic entropy by discipline",
+        xlab = "Rao quadratic entropy")
+legend("bottomright", c("References made (integration)", "Citations received (diffusion)"),
+       fill = c("#4DAF4A", "#984EA3"), border = NA, bty = "n")
+```
+
+```{r rao-vs-self, fig.height = 6.5}
+par(mar = c(4.5, 4.5, 3, 1))
+plot(rao_tab$Self_Rate, rao_tab$Rao_References, pch = 19, col = "#377EB8",
+     xlab = "Self-citation rate (autarchy)", ylab = "Rao quadratic entropy of references",
+     main = "Autarchy versus interdisciplinarity")
+text(rao_tab$Self_Rate, rao_tab$Rao_References, disc, cex = 0.6, pos = 3)
+```
+
+The correlation between self-citation rate and Rao diversity is
+**`r round(cor(rao_tab$Self_Rate, rao_tab$Rao_References), 2)`**.
+`r r_sr <- cor(rao_tab$Self_Rate, rao_tab$Rao_References); if (r_sr < -0.3) "The more autarchic a discipline is, the less interdisciplinary it tends to be." else if (r_sr > 0.3) "Unexpectedly, disciplines that cite themselves more also tend to draw on more diverse fields." else "The relationship is weak: how much a discipline cites itself says little about how diverse its other references are."`
+
+**Most interdisciplinary** (Rao, references):
+`r paste(head(rao_tab$Discipline[order(-rao_tab$Rao_References)], 5), collapse = ", ")`.
+
+**Least interdisciplinary**:
+`r paste(head(rao_tab$Discipline[order(rao_tab$Rao_References)], 5), collapse = ", ")`.
+
+**Widest audience across science** (Rao, citations received):
+`r paste(head(rao_tab$Discipline[order(-rao_tab$Rao_Citations)], 5), collapse = ", ")`.
+
+---
+
+# Summary
+
+* **Autarchy.** `r disc[which.max(self_tab$Self_Rate)]` is the most
+  self-contained discipline, with `r round(100 * max(self_tab$Self_Rate))`%
+  of its references going to itself.
+* **Most cited.** `r disc[which.max(cited_tab$Cited_By_Others)]` receives the
+  most citations from other disciplines in absolute terms, and
+  `r disc[which.max(cited_tab$Per_Paper_By_Others)]` receives the most per
+  paper.
+* **Normalised flows.** Flows are far from independent of discipline
+  (chi-squared `r format(round(sum(X^2)), big.mark = ",")` on
+  `r (ndisc - 1)^2` degrees of freedom). Seen as a signed network of
+  affinities and avoidances, science has a triangle index of
+  `r round(balance_tab$Value[1], 2)` and a frustration index of at least
+  `r round(balance_tab$Value[3], 2)`. A signed blockmodel divides it into
+  `r k_best` blocs of disciplines that cite each other more than expected.
+* **Interdisciplinarity.**
+  `r disc[which.max(rao_tab$Rao_References)]` draws on the most diverse
+  knowledge (highest Rao quadratic entropy of references, using the
+  lesson's cosine-based distance), and
+  `r disc[which.min(rao_tab$Rao_References)]` draws on the least. The
+  correlation between self-citation rate and Rao diversity is
+  `r round(cor(rao_tab$Self_Rate, rao_tab$Rao_References), 2)`.
+
+```{r session-info, echo = FALSE}
+cat("Rendered with", R.version.string, "| igraph", as.character(packageVersion("igraph")), "\n")
+```
